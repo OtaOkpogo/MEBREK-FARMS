@@ -15,12 +15,7 @@ const customerCreditLedgerSchema = new mongoose.Schema(
     // adjustment: an authorised manual correction.
     entryType: {
       type: String,
-      enum: [
-        "credit_created",
-        "credit_applied",
-        "refund",
-        "adjustment",
-      ],
+      enum: ["credit_created", "credit_applied", "refund", "adjustment"],
       required: true,
       index: true,
     },
@@ -62,7 +57,6 @@ const customerCreditLedgerSchema = new mongoose.Schema(
     // Used to prevent the same financial event being recorded twice.
     referenceKey: {
       type: String,
-      default: null,
       unique: true,
       sparse: true,
     },
