@@ -74,7 +74,7 @@ export default function InvoiceModal({ onClose, sale }) {
           ]
         : [];
 
-  const totalPaid = payments.reduce(
+  const paymentTotal = payments.reduce(
     (total, payment) => total + Number(payment.amount || 0),
     0,
   );
@@ -83,12 +83,31 @@ export default function InvoiceModal({ onClose, sale }) {
   const discount = Number(sale?.discount || 0);
   const transportCharge = Number(sale?.transportCharge || 0);
 
-  const calculatedBalance = Math.max(totalAmount - totalPaid, 0);
+  // Actual money received through Cash, Transfer or POS.
+  const totalPaid =
+    sale?.amountPaid !== undefined && sale?.amountPaid !== null
+      ? Number(sale.amountPaid)
+      : paymentTotal;
+
+  // Existing customer credit used to settle this invoice.
+  const creditApplied = Number(sale?.creditApplied || 0);
+
+  // Outstanding invoice balance after cash and credit.
+  const calculatedBalance = Math.max(
+    totalAmount - totalPaid - creditApplied,
+    0,
+  );
 
   const balance =
     sale?.balance !== undefined && sale?.balance !== null
-      ? Number(sale.balance)
+      ? Math.max(0, Number(sale.balance))
       : calculatedBalance;
+
+  // Excess cash received is credited to the customer's account.
+  const newCustomerCredit = Math.max(
+    totalPaid + creditApplied - totalAmount,
+    0,
+  );
 
   const paymentMethod =
     payments.length === 0
@@ -99,9 +118,9 @@ export default function InvoiceModal({ onClose, sale }) {
 
   const status =
     sale?.status ||
-    (totalPaid >= totalAmount && totalAmount > 0
+    (totalAmount > 0 && totalPaid + creditApplied >= totalAmount
       ? "Paid"
-      : totalPaid > 0
+      : totalPaid + creditApplied > 0
         ? "Part Paid"
         : "Unpaid");
 
@@ -127,8 +146,6 @@ export default function InvoiceModal({ onClose, sale }) {
    * ============================================================
    * QR CODE
    * ============================================================
-   *
-   * Kept small because thermal paper is limited.
    */
 
   useEffect(() => {
@@ -144,8 +161,10 @@ export default function InvoiceModal({ onClose, sale }) {
       `Date: ${formatDate(sale.date)}`,
       `Time: ${formatTime(sale.createdAt || sale.date)}`,
       `Total: ${formatCurrency(totalAmount)}`,
-      `Paid: ${formatCurrency(totalPaid)}`,
+      `Cash Received: ${formatCurrency(totalPaid)}`,
+      `Credit Applied: ${formatCurrency(creditApplied)}`,
       `Balance: ${formatCurrency(balance)}`,
+      `New Customer Credit: ${formatCurrency(newCustomerCredit)}`,
     ].join("\n");
 
     QRCode.toDataURL(value, {
@@ -154,17 +173,12 @@ export default function InvoiceModal({ onClose, sale }) {
     })
       .then((dataUrl) => setQrCode(dataUrl))
       .catch(() => setQrCode(""));
-  }, [sale, totalAmount, totalPaid, balance]);
+  }, [sale, totalAmount, totalPaid, creditApplied, balance, newCustomerCredit]);
 
   /*
    * ============================================================
    * PRINT RECEIPT
    * ============================================================
-   *
-   * Uses a separate print window.
-   *
-   * This is intentionally independent of react-to-print so it
-   * works reliably with 58mm/80mm thermal receipt printers.
    */
 
   const handlePrint = () => {
@@ -223,13 +237,8 @@ export default function InvoiceModal({ onClose, sale }) {
             }
 
             body {
-              font-family:
-                Arial,
-                Helvetica,
-                sans-serif;
-
+              font-family: Arial, Helvetica, sans-serif;
               color: #000000;
-
               font-size: 11px;
               line-height: 1.35;
             }
@@ -357,6 +366,7 @@ export default function InvoiceModal({ onClose, sale }) {
             .total-row {
               display: flex;
               justify-content: space-between;
+              gap: 6px;
               padding: 3px 0;
             }
 
@@ -476,9 +486,7 @@ export default function InvoiceModal({ onClose, sale }) {
       aria-labelledby="invoice-modal-title"
     >
       <div className="flex max-h-[95vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-        {/* ====================================================
-            MODAL HEADER
-        ===================================================== */}
+        {/* MODAL HEADER */}
 
         <div className="flex items-center justify-between border-b bg-white px-5 py-4">
           <div>
@@ -502,9 +510,7 @@ export default function InvoiceModal({ onClose, sale }) {
           </button>
         </div>
 
-        {/* ====================================================
-            RECEIPT PREVIEW
-        ===================================================== */}
+        {/* RECEIPT PREVIEW */}
 
         <div className="overflow-y-auto bg-gray-200 p-5">
           <div className="mx-auto w-[302px] bg-white shadow-lg">
@@ -512,9 +518,7 @@ export default function InvoiceModal({ onClose, sale }) {
               id="mebrek-thermal-receipt"
               className="px-4 py-5 text-gray-900"
             >
-              {/* ================================================
-                  HEADER
-              ================================================= */}
+              {/* HEADER */}
 
               <div className="receipt-header text-center">
                 <div className="farm-name text-xl font-black">MEBREK FARMS</div>
@@ -526,15 +530,13 @@ export default function InvoiceModal({ onClose, sale }) {
                 <div className="farm-contact text-[10px] leading-4 text-gray-600">
                   <div>Eket, Akwa Ibom, Nigeria</div>
                   <div>Tel: +234 903 372 3103</div>
-                  <div>info@mebrekfarms.com</div>
+                  <div>mebrekng@yahoo.com</div>
                 </div>
               </div>
 
               <div className="divider my-2 border-t border-dashed border-gray-700"></div>
 
-              {/* ================================================
-                  INVOICE TITLE
-              ================================================= */}
+              {/* INVOICE TITLE */}
 
               <div className="invoice-title text-center text-lg font-black">
                 SALES RECEIPT
@@ -546,25 +548,19 @@ export default function InvoiceModal({ onClose, sale }) {
 
               <div className="divider my-2 border-t border-dashed border-gray-700"></div>
 
-              {/* ================================================
-                  TRANSACTION INFORMATION
-              ================================================= */}
+              {/* TRANSACTION INFORMATION */}
 
               <div className="info-row flex justify-between text-[10px]">
                 <span className="info-label font-bold">Date:</span>
-
                 <span>{formatDate(sale.date)}</span>
               </div>
 
               <div className="info-row flex justify-between text-[10px]">
                 <span className="info-label font-bold">Time:</span>
-
                 <span>{formatTime(sale.createdAt || sale.date)}</span>
               </div>
 
-              {/* ================================================
-                  CUSTOMER
-              ================================================= */}
+              {/* CUSTOMER */}
 
               <div className="customer-box mt-2">
                 <div className="text-[9px] font-bold uppercase text-gray-500">
@@ -580,19 +576,14 @@ export default function InvoiceModal({ onClose, sale }) {
 
               <div className="divider my-2 border-t border-dashed border-gray-700"></div>
 
-              {/* ================================================
-                  ITEMS
-              ================================================= */}
+              {/* ITEMS */}
 
               <table className="items-table w-full text-[10px]">
                 <thead>
                   <tr>
                     <th className="item-name text-left">ITEM</th>
-
                     <th className="qty-col text-center">QTY</th>
-
                     <th className="price-col text-right">PRICE</th>
-
                     <th className="amount-col text-right">AMOUNT</th>
                   </tr>
                 </thead>
@@ -610,7 +601,6 @@ export default function InvoiceModal({ onClose, sale }) {
                   ) : (
                     lineItems.map((item, index) => {
                       const crates = Number(item.cratesSold || 0);
-
                       const loose = Number(item.looseEggs || 0);
 
                       return (
@@ -623,7 +613,6 @@ export default function InvoiceModal({ onClose, sale }) {
 
                           <td className="qty-col text-center">
                             {crates > 0 && <div>{crates}C</div>}
-
                             {loose > 0 && <div>{loose}L</div>}
 
                             {crates === 0 && loose === 0 && "0"}
@@ -651,21 +640,17 @@ export default function InvoiceModal({ onClose, sale }) {
 
               <div className="divider my-2 border-t border-dashed border-gray-700"></div>
 
-              {/* ================================================
-                  TOTALS
-              ================================================= */}
+              {/* TOTALS AND CUSTOMER CREDIT */}
 
               <div className="totals">
                 <div className="total-row flex justify-between text-[10px]">
-                  <span>Subtotal</span>
-
+                  <span>Invoice Total</span>
                   <span>{formatCurrency(totalAmount)}</span>
                 </div>
 
                 {discount > 0 && (
                   <div className="total-row flex justify-between text-[10px]">
                     <span>Discount</span>
-
                     <span>-{formatCurrency(discount)}</span>
                   </div>
                 )}
@@ -673,39 +658,54 @@ export default function InvoiceModal({ onClose, sale }) {
                 {transportCharge > 0 && (
                   <div className="total-row flex justify-between text-[10px]">
                     <span>Transport</span>
-
                     <span>{formatCurrency(transportCharge)}</span>
                   </div>
                 )}
 
                 <div className="total-row grand-total my-1 flex justify-between border-y-2 border-black py-2 text-sm font-black">
                   <span>TOTAL</span>
-
                   <span>{formatCurrency(totalAmount)}</span>
                 </div>
 
                 <div className="total-row paid flex justify-between text-[11px] font-bold">
-                  <span>PAID</span>
-
+                  <span>CASH RECEIVED</span>
                   <span>{formatCurrency(totalPaid)}</span>
                 </div>
 
+                {creditApplied > 0 && (
+                  <div className="total-row flex justify-between text-[10px] font-bold">
+                    <span>CREDIT APPLIED</span>
+                    <span>{formatCurrency(creditApplied)}</span>
+                  </div>
+                )}
+
                 <div className="total-row balance mt-1 flex justify-between text-sm font-black">
                   <span>BALANCE</span>
-
                   <span>{formatCurrency(balance)}</span>
                 </div>
+
+                {newCustomerCredit > 0 && (
+                  <div className="mt-2 border-t border-dashed border-gray-500 pt-2">
+                    <div className="flex justify-between gap-2 text-[10px] font-black">
+                      <span>NEW CUSTOMER CREDIT</span>
+                      <span>{formatCurrency(newCustomerCredit)}</span>
+                    </div>
+
+                    <p className="mt-1 text-[9px]">
+                      Excess payment credited to the customer's account for a
+                      future purchase.
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="divider my-2 border-t border-dashed border-gray-700"></div>
 
-              {/* ================================================
-                  PAYMENT BREAKDOWN
-              ================================================= */}
+              {/* PAYMENT BREAKDOWN */}
 
               <div>
                 <div className="payment-title text-center text-xs font-black">
-                  PAYMENT
+                  PAYMENT BREAKDOWN
                 </div>
 
                 {Object.keys(paymentBreakdown).length === 0 ? (
@@ -729,24 +729,19 @@ export default function InvoiceModal({ onClose, sale }) {
 
                 <div className="payment-row mt-1 flex justify-between border-t border-black pt-1 text-[10px] font-black">
                   <span>METHOD</span>
-
                   <span>{paymentMethod}</span>
                 </div>
               </div>
 
               <div className="divider my-2 border-t border-dashed border-gray-700"></div>
 
-              {/* ================================================
-                  STATUS
-              ================================================= */}
+              {/* STATUS */}
 
               <div className="status text-center text-sm font-black uppercase">
                 {status}
               </div>
 
-              {/* ================================================
-                  REMARKS
-              ================================================= */}
+              {/* REMARKS */}
 
               {sale.remarks && (
                 <>
@@ -758,9 +753,7 @@ export default function InvoiceModal({ onClose, sale }) {
                 </>
               )}
 
-              {/* ================================================
-                  QR
-              ================================================= */}
+              {/* QR CODE */}
 
               {qrCode && (
                 <>
@@ -780,13 +773,11 @@ export default function InvoiceModal({ onClose, sale }) {
                 </>
               )}
 
-              {/* ================================================
-                  FOOTER
-              ================================================= */}
+              {/* FOOTER */}
 
               <div className="footer mt-3 text-center">
                 <div className="footer-thanks text-[11px] font-bold">
-                  THANK YOU FOR YOUR BUSINESS
+                  THANK YOU FOR YOUR PATRONAGE
                 </div>
 
                 <div className="mt-1 text-[9px]">Mebrek Farms</div>
@@ -797,9 +788,7 @@ export default function InvoiceModal({ onClose, sale }) {
           </div>
         </div>
 
-        {/* ====================================================
-            ACTION BUTTONS
-        ===================================================== */}
+        {/* ACTION BUTTONS */}
 
         <div className="no-print flex flex-wrap justify-end gap-3 border-t bg-white p-5">
           <button

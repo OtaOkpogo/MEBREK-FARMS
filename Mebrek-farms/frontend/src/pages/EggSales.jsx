@@ -90,6 +90,13 @@ const emptyForm = () => ({
 
 const formatCurrency = (value) => `₦${Number(value || 0).toLocaleString()}`;
 
+// Payment history must never be rewritten through the invoice edit form.
+const hasSaleFinancialHistory = (sale) =>
+  Number(sale?.amountPaid || 0) > 0 ||
+  Number(sale?.creditApplied || 0) > 0 ||
+  (Array.isArray(sale?.payments) &&
+    sale.payments.some((payment) => Number(payment?.amount || 0) > 0));
+
 // Display dates as DD/MM/YYYY while storing/sending dates as YYYY-MM-DD.
 const formatDateDMY = (value) => {
   if (!value) return "";
@@ -394,7 +401,12 @@ export default function EggSales() {
   const [dateInput, setDateInput] = useState(formatDateDMY(emptyForm().date));
   const [lineItems, setLineItems] = useState([emptyLineItem()]);
   const [payments, setPayments] = useState([emptyPayment()]);
+  // Existing customer credit is applied manually to a new invoice.
+  const [creditToApply, setCreditToApply] = useState("0");
+  const [editingCreditApplied, setEditingCreditApplied] = useState(0);
   const [editingId, setEditingId] = useState(null);
+  const [editingHasFinancialHistory, setEditingHasFinancialHistory] =
+    useState(false);
 
   // CUSTOMER
   const [customers, setCustomers] = useState([]);
@@ -432,9 +444,15 @@ export default function EggSales() {
       const storedRole = localStorage.getItem("role");
 
       if (storedUser) {
+        const parsedUser = JSON.parse(storedUser);
         setUser({
-          ...JSON.parse(storedUser),
-          role: storedRole || undefined,
+          ...parsedUser,
+          role:
+            storedRole ||
+            parsedUser?.role ||
+            parsedUser?.user?.role ||
+            parsedUser?.admin?.role ||
+            "",
         });
       } else {
         setUser({ role: storedRole || "" });
@@ -446,7 +464,19 @@ export default function EggSales() {
     }
   }, []);
 
-  const isSuperadmin = user?.role === "superadmin";
+  const normalizedRole = String(user?.role || "")
+    .trim()
+    .toLowerCase();
+  const isSuperadmin = normalizedRole === "superadmin";
+  const isManager = normalizedRole === "manager";
+  const canManageSales = isSuperadmin || isManager;
+  const canChangeSaleCustomer = !editingId || !editingHasFinancialHistory;
+  // Managers and superadmins may correct invoice details and original payment
+  // segments. Staff must use Add Payment for additional receipts.
+  const canEditSaleDetails =
+    !editingId || !editingHasFinancialHistory || canManageSales;
+  const canEditPaymentSegments =
+    !editingId || !editingHasFinancialHistory || canManageSales;
 
   useEffect(() => {
     if (user?.role === "superadmin" || user?.role === "manager") {
@@ -633,6 +663,8 @@ export default function EggSales() {
   const selectCustomer = async (customer) => {
     if (!customer) return;
 
+    setCreditToApply("0");
+    setCustomerHistory(null);
     setSelectedCustomer(customer);
 
     setFormData((previous) => ({
@@ -656,6 +688,7 @@ export default function EggSales() {
     setSelectedCustomer(null);
     setCustomerSearch("");
     setCustomerHistory(null);
+    setCreditToApply("0");
 
     setFormData((previous) => ({
       ...previous,
@@ -907,21 +940,76 @@ export default function EggSales() {
     [normalizedPayments],
   );
 
-  const balance = Math.max(0, grandTotal - totalPayments);
-
+  // The selected customer's balance comes from the server-side credit account.
+  // Cash received and customer credit remain separate amounts.
+  const availableCustomerCredit = Number(
+    customerHistory?.summary?.availableCredit || 0,
+  );
+  const requestedCreditToApply = Number(creditToApply || 0);
+  const maximumCreditToApply = Math.min(
+    availableCustomerCredit,
+    Math.max(0, grandTotal - totalPayments),
+  );
+  const creditInputInvalid =
+    !Number.isFinite(requestedCreditToApply) ||
+    requestedCreditToApply < 0 ||
+    requestedCreditToApply > maximumCreditToApply;
+  const creditAppliedForPreview = editingId
+    ? Math.min(Number(editingCreditApplied || 0), grandTotal)
+    : requestedCreditToApply;
+  const creditToRestorePreview = editingId
+    ? Math.max(0, Number(editingCreditApplied || 0) - creditAppliedForPreview)
+    : 0;
+  const overpaymentCredit = editingId
+    ? 0
+    : Math.max(0, totalPayments - grandTotal);
+  const balance = Math.max(
+    0,
+    grandTotal - totalPayments - creditAppliedForPreview,
+  );
+  const settledAmount = totalPayments + creditAppliedForPreview;
+  const historicalOverpaymentPreview =
+    editingId && editingHasFinancialHistory
+      ? Math.max(0, settledAmount - grandTotal)
+      : 0;
   const paymentStatus =
-    totalPayments >= grandTotal && grandTotal > 0
+    grandTotal > 0 && settledAmount >= grandTotal
       ? "Paid"
-      : totalPayments > 0
+      : settledAmount > 0
         ? "Part Paid"
         : "Unpaid";
+  const canSubmitSale = editingId
+    ? editingHasFinancialHistory
+      ? true
+      : totalPayments <= grandTotal
+    : !creditInputInvalid && !(overpaymentCredit > 0 && !formData.customerId);
 
   // ===================================================
   // START EDIT
   // ===================================================
 
   const startEdit = async (sale) => {
+    if (!canManageSales) {
+      toast.error("Only managers and superadmins can edit sales records.");
+      return;
+    }
+
+    if (sale?.isVoided) {
+      toast.error("A voided invoice cannot be edited.");
+      return;
+    }
+
+    if (sale?.isDeleted) {
+      toast.error("Restore this invoice before editing it.");
+      return;
+    }
+
+    const hasFinancialHistory = hasSaleFinancialHistory(sale);
+
     setEditingId(sale._id);
+    setEditingHasFinancialHistory(hasFinancialHistory);
+    setCreditToApply("0");
+    setEditingCreditApplied(Number(sale.creditApplied || 0));
 
     const customerRecord = getCustomerFromSale(sale);
 
@@ -1012,6 +1100,9 @@ export default function EggSales() {
 
   const cancelEdit = () => {
     setEditingId(null);
+    setEditingHasFinancialHistory(false);
+    setCreditToApply("0");
+    setEditingCreditApplied(0);
     const resetForm = emptyForm();
     setFormData(resetForm);
     setDateInput(formatDateDMY(resetForm.date));
@@ -1085,8 +1176,31 @@ export default function EggSales() {
       categorySet.add(item.category);
     }
 
-    if (totalPayments > grandTotal) {
-      toast.error("Payment total cannot be greater than the sale total.");
+    // For invoices without financial history, do not save an amount paid above
+    // the invoice total through the edit form. Historical invoices are different:
+    // the backend reconciles any resulting credit without rewriting payments.
+    if (
+      editingId &&
+      !editingHasFinancialHistory &&
+      totalPayments > grandTotal
+    ) {
+      toast.error(
+        "The payment total cannot exceed the invoice total. Record additional receipts through Add Payment.",
+      );
+      return;
+    }
+
+    if (!editingId && creditInputInvalid) {
+      toast.error(
+        `Applied customer credit cannot exceed the available credit or the invoice balance after cash payments (${formatCurrency(maximumCreditToApply)}).`,
+      );
+      return;
+    }
+
+    if (!editingId && overpaymentCredit > 0 && !formData.customerId) {
+      toast.error(
+        "Select a registered customer before recording an overpayment, so the excess can be saved as customer credit.",
+      );
       return;
     }
 
@@ -1094,22 +1208,41 @@ export default function EggSales() {
       setSaving(true);
 
       const payload = {
-        customerId: formData.customerId || undefined,
-        customer: formData.customer.trim(),
-        phone: formData.phone.trim(),
         date: parsedSaleDate,
-        lineItems: lineItems.map((item) => ({
+        remarks: formData.remarks || "",
+      };
+
+      // A customer with existing financial history cannot be replaced.
+      if (canChangeSaleCustomer) {
+        payload.customerId = formData.customerId || undefined;
+        payload.customer = formData.customer.trim();
+        payload.phone = formData.phone.trim();
+      }
+
+      // Managers and superadmins may correct invoice quantities and charges,
+      // including on invoices with financial history.
+      if (canEditSaleDetails) {
+        payload.lineItems = lineItems.map((item) => ({
           category: item.category,
           cratesSold: Number(item.cratesSold || 0),
           halfCratesSold: Number(item.halfCratesSold || 0),
           looseEggs: Number(item.looseEggs || 0),
-        })),
-        discount: Number(formData.discount || 0),
-        transportCharge: Number(formData.transportCharge || 0),
-        payments: normalizedPayments,
-        amountPaid: totalPayments,
-        remarks: formData.remarks || "",
-      };
+        }));
+        payload.discount = Number(formData.discount || 0);
+        payload.transportCharge = Number(formData.transportCharge || 0);
+      }
+
+      // Managers and superadmins can correct original payment segments.
+      // Staff cannot rewrite historical receipts and must use Add Payment.
+      if (canEditPaymentSegments) {
+        payload.payments = normalizedPayments;
+        payload.amountPaid = totalPayments;
+      }
+
+      // Customer credit is applied only when a new invoice is created.
+      if (!editingId) {
+        payload.creditToApply = requestedCreditToApply;
+      }
 
       if (editingId) {
         await updateSale(editingId, payload);
@@ -1142,12 +1275,22 @@ export default function EggSales() {
   };
 
   // ===================================================
-  // DELETE
-  // ===================================================
+  // =====================================================
+  // SOFT DELETE (INVOICES WITHOUT FINANCIAL HISTORY)
+  // =====================================================
 
   const handleDelete = async (sale) => {
+    if (hasSaleFinancialHistory(sale)) {
+      toast.error(
+        isSuperadmin
+          ? "Use Void for an invoice with financial history."
+          : "An invoice with financial history cannot be deleted.",
+      );
+      return;
+    }
+
     const confirmed = window.confirm(
-      `Delete invoice ${sale.invoiceNumber || ""}?`,
+      `Delete invoice ${sale.invoiceNumber || ""}? This is a soft delete and can be restored by a superadmin.`,
     );
 
     if (!confirmed) return;
@@ -1169,11 +1312,82 @@ export default function EggSales() {
     }
   };
 
-  // ===================================================
+  // =====================================================
+  // FINANCIAL VOID (SUPERADMIN ONLY)
+  // =====================================================
+
+  const handleVoid = async (sale) => {
+    if (!isSuperadmin) {
+      toast.error("Only a superadmin can void an invoice.");
+      return;
+    }
+
+    if (sale?.isVoided) {
+      toast.info("This invoice has already been voided.");
+      return;
+    }
+
+    const reason = window
+      .prompt(
+        `Enter the reason for voiding invoice ${sale.invoiceNumber || ""}. This action preserves the invoice and payment history.`,
+        "",
+      )
+      ?.trim();
+
+    if (!reason) {
+      toast.info("Invoice void cancelled. A reason is required.");
+      return;
+    }
+
+    if (reason.length > 1000) {
+      toast.error("The void reason cannot exceed 1,000 characters.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Confirm voiding invoice ${sale.invoiceNumber || ""}? Financial adjustments will be made to the customer's credit account. This action cannot be undone.`,
+    );
+
+    if (!confirmed) return;
+
+    try {
+      // The DELETE endpoint handles soft deletion for unpaid invoices and
+      // financial voiding when a reason is supplied for a paid/part-paid invoice.
+      await deleteSale(sale._id, { reason });
+
+      toast.success("Invoice voided and financial reconciliation completed.");
+      await loadSales();
+      await loadOutstandingCustomers();
+
+      const customerId =
+        typeof sale.customerId === "object"
+          ? sale.customerId?._id
+          : sale.customerId;
+
+      if (customerId) {
+        await loadCustomerHistory(customerId);
+      }
+    } catch (error) {
+      console.error("VOID EGG SALE ERROR:", error);
+
+      toast.error(
+        error?.response?.data?.message ||
+          error?.message ||
+          "Unable to void invoice.",
+      );
+    }
+  };
+
+  // =====================================================
   // RESTORE
-  // ===================================================
+  // =====================================================
 
   const handleRestore = async (sale) => {
+    if (sale?.isVoided) {
+      toast.error("A voided invoice cannot be restored as a deleted invoice.");
+      return;
+    }
+
     const confirmed = window.confirm(
       `Restore invoice ${sale.invoiceNumber || ""}?`,
     );
@@ -1218,8 +1432,13 @@ export default function EggSales() {
         if (!showDeleted && sale.isDeleted) return false;
         if (showDeleted && !sale.isDeleted) return false;
 
-        if (statusFilter !== "All" && sale.status !== statusFilter) {
-          return false;
+        if (statusFilter === "Voided") {
+          if (!sale.isVoided) return false;
+        } else {
+          if (sale.isVoided) return false;
+          if (statusFilter !== "All" && sale.status !== statusFilter) {
+            return false;
+          }
         }
 
         if (!query) return true;
@@ -1263,7 +1482,7 @@ export default function EggSales() {
   // KPI DATA
   // ===================================================
 
-  const activeSales = sales.filter((sale) => !sale.isDeleted);
+  const activeSales = sales.filter((sale) => !sale.isDeleted && !sale.isVoided);
 
   const totalRevenue = activeSales.reduce(
     (sum, sale) => sum + Number(sale.totalAmount || 0),
@@ -1513,7 +1732,11 @@ export default function EggSales() {
 
         {editingId && (
           <div className="rounded-lg bg-yellow-50 px-4 py-2 text-sm font-medium text-yellow-800">
-            Editing sale
+            {editingHasFinancialHistory
+              ? canManageSales
+                ? "Correcting invoice — original payment amounts are editable"
+                : "Viewing correction restrictions — original payments are read-only"
+              : "Editing sale"}
           </div>
         )}
       </div>
@@ -1604,8 +1827,8 @@ export default function EggSales() {
               Showing: {periodSummary.periodLabel}
             </p>
             <p className="mt-1 text-xs leading-5 text-slate-500">
-              Summary uses all non-deleted sales for the selected sale-date
-              period. Older invoice details remain protected by the existing
+              Voided and deleted invoices are excluded from active sales
+              figures. Older invoice details remain protected by the existing
               access rules.
             </p>
             {periodSummaryLoading && (
@@ -1980,6 +2203,15 @@ export default function EggSales() {
             <p className="text-sm text-gray-500">
               Select a customer and enter the egg quantities.
             </p>
+            {editingId && editingHasFinancialHistory && (
+              <p className="mt-2 max-w-3xl rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
+                This invoice has financial history. Its customer cannot be
+                changed.{" "}
+                {canManageSales
+                  ? "Managers and superadmins can correct egg quantities, discount, transport charges and original payment amounts. Customer-credit changes must be reconciled and every correction recorded in the audit trail."
+                  : "Original payment segments and invoice totals are read-only. Staff should use Add Payment to record additional receipts."}
+              </p>
+            )}
           </div>
 
           {editingId && (
@@ -2004,13 +2236,15 @@ export default function EggSales() {
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowQuickAddCustomer(true)}
-              className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700"
-            >
-              + New Customer
-            </button>
+            {canChangeSaleCustomer && (
+              <button
+                type="button"
+                onClick={() => setShowQuickAddCustomer(true)}
+                className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700"
+              >
+                + New Customer
+              </button>
+            )}
           </div>
 
           <div className="relative">
@@ -2019,12 +2253,15 @@ export default function EggSales() {
                 <input
                   type="text"
                   value={customerSearch}
+                  disabled={!canChangeSaleCustomer}
                   onChange={(event) => {
                     setCustomerSearch(event.target.value);
                     setShowCustomerDropdown(true);
 
                     if (selectedCustomer) {
                       setSelectedCustomer(null);
+                      setCustomerHistory(null);
+                      setCreditToApply("0");
 
                       setFormData((previous) => ({
                         ...previous,
@@ -2039,7 +2276,7 @@ export default function EggSales() {
                   className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-green-500"
                 />
 
-                {showCustomerDropdown && (
+                {showCustomerDropdown && canChangeSaleCustomer && (
                   <div className="absolute z-30 mt-1 max-h-72 w-full overflow-auto rounded-lg border bg-white shadow-lg">
                     {customerLoading ? (
                       <div className="p-4 text-sm text-gray-500">
@@ -2071,7 +2308,7 @@ export default function EggSales() {
                 )}
               </div>
 
-              {selectedCustomer && (
+              {selectedCustomer && canChangeSaleCustomer && (
                 <button
                   type="button"
                   onClick={clearSelectedCustomer}
@@ -2092,6 +2329,7 @@ export default function EggSales() {
                 name="customer"
                 value={formData.customer}
                 onChange={handleChange}
+                disabled={!canChangeSaleCustomer}
                 required
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-green-500"
               />
@@ -2105,7 +2343,8 @@ export default function EggSales() {
                 name="phone"
                 value={formData.phone}
                 onChange={handleChange}
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-green-500"
+                disabled={!canChangeSaleCustomer}
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-green-500 disabled:cursor-not-allowed disabled:bg-gray-100"
               />
             </div>
 
@@ -2193,6 +2432,65 @@ export default function EggSales() {
                   </div>
                 </div>
 
+                <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">
+                        Available customer credit
+                      </p>
+                      <p className="mt-1 text-xl font-bold text-emerald-900">
+                        {historyLoading
+                          ? "Loading..."
+                          : formatCurrency(availableCustomerCredit)}
+                      </p>
+                      <p className="mt-1 text-xs text-emerald-800">
+                        This is the customer's unused credit balance, separate
+                        from cash received.
+                      </p>
+                    </div>
+
+                    {!editingId && (
+                      <div className="w-full sm:max-w-xs">
+                        <label className="mb-1 block text-xs font-semibold text-gray-700">
+                          Apply credit to this sale
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={maximumCreditToApply}
+                          step="0.01"
+                          value={creditToApply}
+                          onChange={(event) =>
+                            setCreditToApply(event.target.value)
+                          }
+                          disabled={
+                            historyLoading || availableCustomerCredit <= 0
+                          }
+                          placeholder="0"
+                          className="w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-600 disabled:cursor-not-allowed disabled:bg-gray-100"
+                        />
+                        <p className="mt-1 text-xs text-gray-600">
+                          Maximum applicable now:{" "}
+                          {formatCurrency(maximumCreditToApply)}
+                        </p>
+                        {creditInputInvalid && (
+                          <p className="mt-1 text-xs font-medium text-red-600">
+                            Enter an amount within the available credit and
+                            remaining invoice balance.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {editingId && editingCreditApplied > 0 && (
+                      <p className="text-sm font-semibold text-emerald-900">
+                        Credit already applied to this invoice:{" "}
+                        {formatCurrency(editingCreditApplied)}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
                 {Array.isArray(customerHistory?.sales) &&
                   customerHistory.sales.length > 0 && (
                     <div className="mt-4 overflow-x-auto">
@@ -2202,7 +2500,8 @@ export default function EggSales() {
                             <th className="px-3 py-2">Invoice</th>
                             <th className="px-3 py-2">Date</th>
                             <th className="px-3 py-2">Total</th>
-                            <th className="px-3 py-2">Payments</th>
+                            <th className="px-3 py-2">Cash Received</th>
+                            <th className="px-3 py-2">Credit Used</th>
                             <th className="px-3 py-2">Balance</th>
                             <th className="px-3 py-2">Status</th>
                           </tr>
@@ -2249,6 +2548,12 @@ export default function EggSales() {
                                     </span>
                                   )}
                                 </td>
+                                <td className="px-3 py-3 font-medium text-green-700">
+                                  {formatCurrency(historySale.amountPaid)}
+                                </td>
+                                <td className="px-3 py-3 font-medium text-emerald-700">
+                                  {formatCurrency(historySale.creditApplied)}
+                                </td>
                                 <td className="px-3 py-3 font-medium text-red-600">
                                   {formatCurrency(historySale.balance)}
                                 </td>
@@ -2283,7 +2588,8 @@ export default function EggSales() {
             <button
               type="button"
               onClick={addLineItem}
-              className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700"
+              disabled={!canEditSaleDetails}
+              className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               + Add Category
             </button>
@@ -2299,6 +2605,7 @@ export default function EggSales() {
                     </label>
                     <select
                       value={item.category}
+                      disabled={!canEditSaleDetails}
                       onChange={(event) =>
                         updateLineItem(index, "category", event.target.value)
                       }
@@ -2337,6 +2644,7 @@ export default function EggSales() {
                       min="0"
                       step="1"
                       value={item.cratesSold}
+                      disabled={!canEditSaleDetails}
                       onChange={(event) =>
                         updateLineItem(index, "cratesSold", event.target.value)
                       }
@@ -2353,6 +2661,7 @@ export default function EggSales() {
                       min="0"
                       step="1"
                       value={item.halfCratesSold ?? ""}
+                      disabled={!canEditSaleDetails}
                       onChange={(event) =>
                         updateLineItem(
                           index,
@@ -2376,6 +2685,7 @@ export default function EggSales() {
                       min="0"
                       step="1"
                       value={item.looseEggs}
+                      disabled={!canEditSaleDetails}
                       onChange={(event) =>
                         updateLineItem(index, "looseEggs", event.target.value)
                       }
@@ -2394,7 +2704,7 @@ export default function EggSales() {
                     <button
                       type="button"
                       onClick={() => removeLineItem(index)}
-                      disabled={lineItems.length === 1}
+                      disabled={!canEditSaleDetails || lineItems.length === 1}
                       className="rounded-lg border border-red-300 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       Remove
@@ -2425,6 +2735,7 @@ export default function EggSales() {
                 name="discount"
                 value={formData.discount}
                 onChange={handleChange}
+                disabled={!canEditSaleDetails}
                 placeholder="0"
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-green-500"
               />
@@ -2441,6 +2752,7 @@ export default function EggSales() {
                 name="transportCharge"
                 value={formData.transportCharge}
                 onChange={handleChange}
+                disabled={!canEditSaleDetails}
                 placeholder="0"
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-green-500"
               />
@@ -2472,15 +2784,23 @@ export default function EggSales() {
                 Customers can pay using Cash, Transfer, POS, or a combination of
                 methods.
               </p>
+              {editingId && editingHasFinancialHistory && (
+                <p className="mt-2 text-xs font-medium text-amber-700">
+                  {canManageSales
+                    ? "Managers and superadmins can edit original payment methods and amounts. The invoice balance and customer credit will be recalculated, and every correction will be recorded in the audit log."
+                    : "Original payment segments are read-only for staff. Use Add Payment to record a new receipt."}
+                </p>
+              )}
             </div>
-
-            <button
-              type="button"
-              onClick={addPaymentRow}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-            >
-              + Add Payment
-            </button>
+            {canEditPaymentSegments && (
+              <button
+                type="button"
+                onClick={addPaymentRow}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              >
+                + Add Payment
+              </button>
+            )}
           </div>
 
           <div className="space-y-3">
@@ -2495,6 +2815,7 @@ export default function EggSales() {
                   </label>
                   <select
                     value={payment.method}
+                    disabled={!canEditPaymentSegments}
                     onChange={(event) =>
                       handlePaymentChange(index, "method", event.target.value)
                     }
@@ -2517,6 +2838,7 @@ export default function EggSales() {
                     min="0"
                     step="0.01"
                     value={payment.amount}
+                    disabled={!canEditPaymentSegments}
                     onChange={(event) =>
                       handlePaymentChange(index, "amount", event.target.value)
                     }
@@ -2529,7 +2851,7 @@ export default function EggSales() {
                   <button
                     type="button"
                     onClick={() => removePaymentRow(index)}
-                    disabled={payments.length === 1}
+                    disabled={!canEditPaymentSegments || payments.length === 1}
                     className="w-full rounded-lg border border-red-300 px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40 md:w-auto"
                   >
                     Remove
@@ -2557,10 +2879,43 @@ export default function EggSales() {
             </div>
           </div>
 
-          {totalPayments > grandTotal && (
-            <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-700">
-              Payment total of {formatCurrency(totalPayments)} cannot exceed the
-              sale total of {formatCurrency(grandTotal)}.
+          {overpaymentCredit > 0 && (
+            <div
+              className={`mt-4 rounded-lg border p-3 text-sm ${
+                formData.customerId
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                  : "border-amber-200 bg-amber-50 text-amber-800"
+              }`}
+            >
+              {formData.customerId ? (
+                <>
+                  <p className="font-semibold">Customer overpayment detected</p>
+                  <div className="mt-2 flex flex-wrap justify-between gap-2">
+                    <span>Cash received: {formatCurrency(totalPayments)}</span>
+                    <span>Invoice total: {formatCurrency(grandTotal)}</span>
+                    <span className="font-bold">
+                      Credit to create: {formatCurrency(overpaymentCredit)}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs">
+                    The invoice will be marked as paid. The excess will be added
+                    to this registered customer's credit balance; it will not
+                    increase sales revenue.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="font-semibold">
+                    A registered customer is required for an overpayment.
+                  </p>
+                  <p className="mt-1 text-xs">
+                    Select an existing customer or create a customer record
+                    before saving. The excess{" "}
+                    {formatCurrency(overpaymentCredit)} must be assigned to a
+                    customer credit account.
+                  </p>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -2618,6 +2973,13 @@ export default function EggSales() {
               </div>
 
               <div className="flex justify-between text-sm">
+                <span className="text-gray-600">Customer Credit Applied</span>
+                <span className="font-semibold text-emerald-700">
+                  {formatCurrency(creditAppliedForPreview)}
+                </span>
+              </div>
+
+              <div className="flex justify-between text-sm">
                 <span className="text-gray-600">Balance</span>
                 <span
                   className={`font-bold ${
@@ -2642,6 +3004,26 @@ export default function EggSales() {
                   {paymentStatus}
                 </span>
               </div>
+
+              {historicalOverpaymentPreview > 0 && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  This correction creates an excess of{" "}
+                  <strong>
+                    {formatCurrency(historicalOverpaymentPreview)}
+                  </strong>{" "}
+                  based on the corrected payment breakdown. The backend will
+                  reconcile the excess against the customer's credit account.
+                </div>
+              )}
+
+              {creditToRestorePreview > 0 && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+                  Reducing this invoice total will restore{" "}
+                  <strong>{formatCurrency(creditToRestorePreview)}</strong> of
+                  previously applied customer credit. The backend will post the
+                  adjustment to the customer's credit ledger.
+                </div>
+              )}
 
               {normalizedPayments.length > 1 && (
                 <div className="rounded-lg bg-blue-50 p-3 text-xs text-blue-700">
@@ -2669,7 +3051,7 @@ export default function EggSales() {
 
           <button
             type="submit"
-            disabled={saving || totalPayments > grandTotal}
+            disabled={saving || !canSubmitSale}
             className="rounded-lg bg-green-600 px-6 py-3 text-sm font-semibold text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {saving
@@ -2869,6 +3251,7 @@ export default function EggSales() {
                 <option value="Paid">Paid</option>
                 <option value="Part Paid">Part Paid</option>
                 <option value="Unpaid">Unpaid</option>
+                {isSuperadmin && <option value="Voided">Voided</option>}
               </select>
 
               {isSuperadmin && (
@@ -2916,7 +3299,8 @@ export default function EggSales() {
                     <th className="px-4 py-3">Phone</th>
                     <th className="px-4 py-3">Categories</th>
                     <th className="px-4 py-3">Total</th>
-                    <th className="px-4 py-3">Paid</th>
+                    <th className="px-4 py-3">Cash Received</th>
+                    <th className="px-4 py-3">Credit Used</th>
                     <th className="px-4 py-3">Balance</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Method</th>
@@ -2929,14 +3313,24 @@ export default function EggSales() {
                   {paginatedSales.map((sale) => (
                     <tr
                       key={sale._id}
-                      className="border-t align-top hover:bg-gray-50"
+                      className={`border-t align-top hover:bg-gray-50 ${
+                        sale.isVoided ? "bg-rose-50/50" : ""
+                      }`}
                     >
                       <td className="px-4 py-4 whitespace-nowrap">
                         {formatDate(sale.date)}
                       </td>
 
                       <td className="px-4 py-4 whitespace-nowrap font-semibold">
-                        {sale.invoiceNumber}
+                        <div>{sale.invoiceNumber}</div>
+                        {sale.isVoided && sale.voidReason && (
+                          <p
+                            className="mt-1 max-w-[220px] whitespace-normal text-[11px] font-normal text-rose-700"
+                            title={sale.voidReason}
+                          >
+                            Reason: {sale.voidReason}
+                          </p>
+                        )}
                       </td>
 
                       <td className="px-4 py-4">
@@ -2990,22 +3384,42 @@ export default function EggSales() {
                         {formatCurrency(sale.amountPaid)}
                       </td>
 
+                      <td className="px-4 py-4 whitespace-nowrap font-semibold text-emerald-700">
+                        {formatCurrency(sale.creditApplied)}
+                      </td>
+
                       <td className="px-4 py-4 whitespace-nowrap font-semibold text-red-600">
                         {formatCurrency(sale.balance)}
                       </td>
 
                       <td className="px-4 py-4">
-                        <span
-                          className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-                            sale.status === "Paid"
-                              ? "bg-green-100 text-green-700"
-                              : sale.status === "Part Paid"
-                                ? "bg-yellow-100 text-yellow-700"
-                                : "bg-red-100 text-red-700"
-                          }`}
-                        >
-                          {sale.status}
-                        </span>
+                        {sale.isVoided ? (
+                          <div className="space-y-1">
+                            <span
+                              className="inline-flex rounded-full bg-rose-100 px-2.5 py-1 text-xs font-semibold text-rose-700"
+                              title={sale.voidReason || "Invoice voided"}
+                            >
+                              Voided
+                            </span>
+                            {sale.voidedAt && (
+                              <p className="whitespace-nowrap text-[11px] text-gray-500">
+                                {formatDate(sale.voidedAt)}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <span
+                            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                              sale.status === "Paid"
+                                ? "bg-green-100 text-green-700"
+                                : sale.status === "Part Paid"
+                                  ? "bg-yellow-100 text-yellow-700"
+                                  : "bg-red-100 text-red-700"
+                            }`}
+                          >
+                            {sale.status}
+                          </span>
+                        )}
                       </td>
 
                       <td className="px-4 py-4 whitespace-nowrap">
@@ -3053,23 +3467,38 @@ export default function EggSales() {
                             Invoice
                           </button>
 
-                          {!sale.isDeleted && (
+                          {!sale.isDeleted && !sale.isVoided && (
                             <>
-                              <button
-                                type="button"
-                                onClick={() => startEdit(sale)}
-                                className="rounded-lg border border-green-300 px-3 py-1.5 text-xs font-medium text-green-600 hover:bg-green-50"
-                              >
-                                Edit
-                              </button>
+                              {canManageSales && (
+                                <button
+                                  type="button"
+                                  onClick={() => startEdit(sale)}
+                                  className="rounded-lg border border-green-300 px-3 py-1.5 text-xs font-medium text-green-600 hover:bg-green-50"
+                                >
+                                  Edit
+                                </button>
+                              )}
 
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(sale)}
-                                className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50"
-                              >
-                                Delete
-                              </button>
+                              {isSuperadmin && hasSaleFinancialHistory(sale) ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleVoid(sale)}
+                                  className="rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                                >
+                                  Void
+                                </button>
+                              ) : (
+                                canManageSales &&
+                                !hasSaleFinancialHistory(sale) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(sale)}
+                                    className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50"
+                                  >
+                                    Delete
+                                  </button>
+                                )
+                              )}
                             </>
                           )}
 
@@ -3168,6 +3597,13 @@ export default function EggSales() {
               <p className="text-xs text-gray-600">Deleted Records</p>
               <p className="mt-1 text-2xl font-bold text-gray-800">
                 {sales.filter((sale) => sale.isDeleted).length}
+              </p>
+            </div>
+
+            <div className="rounded-lg bg-rose-50 p-4">
+              <p className="text-xs text-rose-700">Voided Invoices</p>
+              <p className="mt-1 text-2xl font-bold text-rose-800">
+                {sales.filter((sale) => sale.isVoided).length}
               </p>
             </div>
           </div>
