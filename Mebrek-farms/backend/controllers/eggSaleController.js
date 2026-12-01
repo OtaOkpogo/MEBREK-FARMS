@@ -498,7 +498,6 @@ const getNetInvoiceOverpaymentCredit = async (sale, session) => {
   })
     .select("entryType direction amount")
     .lean();
-
   if (session) query = query.session(session);
 
   const entries = await query;
@@ -1930,9 +1929,20 @@ exports.deleteSale = async (req, res) => {
         throw error;
       }
 
-      if (!isSuperadmin(req) && !isWithinRecentWindow(sale)) {
+      // Only managers and superadmins may delete egg-sale records.
+      if (!["manager", "superadmin"].includes(req.user?.role)) {
         const error = new Error(
-          "Temporary access does not grant permission to delete older sales.",
+          "Only managers and superadmins can delete egg-sale records.",
+        );
+        error.statusCode = 403;
+        throw error;
+      }
+
+      // Managers must have access through the normal 24-hour window
+      // or an approved temporary SaleAccessRequest.
+      if (!(await hasTemporarySaleAccess(req, "egg", sale))) {
+        const error = new Error(
+          "This sale is older than 24 hours. Request temporary access from a superadmin before deleting it.",
         );
         error.statusCode = 403;
         throw error;
@@ -1959,7 +1969,17 @@ exports.deleteSale = async (req, res) => {
         };
 
         auditAction = "DELETE";
-        auditDescription = `Soft-deleted egg sale invoice ${sale.invoiceNumber}`;
+        const deletedByName =
+          req.user?.name ||
+          req.user?.fullName ||
+          req.user?.username ||
+          req.user?.email ||
+          "Unknown user";
+        const deletedByRole = req.user?.role || "unknown";
+
+        auditDescription =
+          `Soft-deleted egg sale invoice ${sale.invoiceNumber} by ` +
+          `${deletedByName} (${deletedByRole})`;
 
         auditAfter = getEggSaleAuditSnapshot(sale);
 
@@ -1968,11 +1988,15 @@ exports.deleteSale = async (req, res) => {
           invoiceNumber: sale.invoiceNumber,
           customer: sale.customer,
           totalAmount: sale.totalAmount,
+          deletedBy: getRequesterId(req),
+          deletedByName,
+          deletedByRole,
+          deletedAt: sale.deletedAt,
+          deletedByManager: deletedByRole === "manager",
         };
 
         return;
       }
-
       // ----------------------------------------------------
       // FINANCIAL VOID
       // ----------------------------------------------------
@@ -2139,6 +2163,12 @@ exports.deleteSale = async (req, res) => {
 
 exports.getDeletedSales = async (req, res) => {
   try {
+    if (!isSuperadmin(req)) {
+      return res.status(403).json({
+        message: "Only superadmin can view deleted egg-sale records.",
+      });
+    }
+
     const sales = await EggSale.find({
       isDeleted: true,
     })
