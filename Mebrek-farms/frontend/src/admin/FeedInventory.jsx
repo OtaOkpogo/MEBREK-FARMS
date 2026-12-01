@@ -235,6 +235,58 @@ const getRequestSummary = (request) => {
 // SMALL UI COMPONENTS
 // ============================================================
 
+// Line icons for the statistic cards (24 x 24, drawn with strokes)
+const STAT_ICON_PATHS = {
+  wheat: [
+    "M2 22 16 8",
+    "M3.47 12.53 5 11l1.53 1.53a3.5 3.5 0 0 1 0 4.94L5 19l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z",
+    "M7.47 8.53 9 7l1.53 1.53a3.5 3.5 0 0 1 0 4.94L9 15l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z",
+    "M11.47 4.53 13 3l1.53 1.53a3.5 3.5 0 0 1 0 4.94L13 11l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z",
+    "M20 2h2v2a4 4 0 0 1-4 4h-2V6a4 4 0 0 1 4-4Z",
+    "M11.47 17.47 13 19l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L5 19l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z",
+    "M15.47 13.47 17 15l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L9 15l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z",
+    "M19.47 9.47 21 11l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L13 11l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z",
+  ],
+  package: [
+    "m7.5 4.27 9 5.15",
+    "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z",
+    "m3.3 7 8.7 5 8.7-5",
+    "M12 22V12",
+  ],
+  alert: [
+    "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3",
+    "M12 9v4",
+    "M12 17h.01",
+  ],
+  calendar: [
+    "M8 2v4",
+    "M16 2v4",
+    "M3 10h18",
+    "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z",
+  ],
+  inbox: [
+    "M22 12h-6l-2 3h-4l-2-3H2",
+    "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z",
+  ],
+};
+
+const StatIcon = ({ name }) => (
+  <svg
+    aria-hidden="true"
+    viewBox="0 0 24 24"
+    className="h-6 w-6"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    {(STAT_ICON_PATHS[name] || []).map((d) => (
+      <path key={d} d={d} />
+    ))}
+  </svg>
+);
+
 const StatCard = ({ title, value, description, icon, color }) => (
   <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
     <div className="flex items-center justify-between gap-3">
@@ -247,7 +299,7 @@ const StatCard = ({ title, value, description, icon, color }) => (
       </div>
 
       <div
-        className={`flex h-12 w-12 items-center justify-center rounded-xl text-xl ${color}`}
+        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${color}`}
       >
         {icon}
       </div>
@@ -1091,32 +1143,32 @@ const FeedInventory = () => {
           title="Feed Types"
           value={activeFeeds.length}
           description="Active feed records"
-          icon="🌾"
-          color="bg-green-100"
+          icon={<StatIcon name="wheat" />}
+          color="bg-green-100 text-green-700"
         />
 
         <StatCard
           title="Total Quantity"
           value={totalQuantity.toLocaleString()}
           description="Combined inventory quantity"
-          icon="📦"
-          color="bg-blue-100"
+          icon={<StatIcon name="package" />}
+          color="bg-blue-100 text-blue-700"
         />
 
         <StatCard
           title="Low Stock"
           value={lowStockCount}
           description="At or below threshold"
-          icon="⚠️"
-          color="bg-amber-100"
+          icon={<StatIcon name="alert" />}
+          color="bg-amber-100 text-amber-700"
         />
 
         <StatCard
           title="Expiry Alerts"
           value={expiredCount + expiringCount}
           description={`${expiredCount} expired · ${expiringCount} expiring soon`}
-          icon="📅"
-          color="bg-red-100"
+          icon={<StatIcon name="calendar" />}
+          color="bg-red-100 text-red-700"
         />
 
         <StatCard
@@ -1125,8 +1177,8 @@ const FeedInventory = () => {
           description={
             isSuperadmin ? "Awaiting your review" : "Awaiting superadmin review"
           }
-          icon="📨"
-          color="bg-purple-100"
+          icon={<StatIcon name="inbox" />}
+          color="bg-purple-100 text-purple-700"
         />
       </div>
 

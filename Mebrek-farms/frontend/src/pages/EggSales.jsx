@@ -1280,25 +1280,44 @@ export default function EggSales() {
   // =====================================================
 
   const handleDelete = async (sale) => {
+    if (!isSuperadmin) {
+      toast.error("Only a superadmin can delete egg-sale invoices.");
+      return;
+    }
+
     if (hasSaleFinancialHistory(sale)) {
-      toast.error(
-        isSuperadmin
-          ? "Use Void for an invoice with financial history."
-          : "An invoice with financial history cannot be deleted.",
-      );
+      toast.error("This invoice has financial history. Use Void instead.");
+      return;
+    }
+
+    const reason = window
+      .prompt(
+        `Enter the reason for deleting invoice ${sale.invoiceNumber || ""}:`,
+        "",
+      )
+      ?.trim();
+
+    if (!reason) {
+      toast.info("Deletion cancelled. A reason is required.");
+      return;
+    }
+
+    if (reason.length > 1000) {
+      toast.error("The deletion reason cannot exceed 1,000 characters.");
       return;
     }
 
     const confirmed = window.confirm(
-      `Delete invoice ${sale.invoiceNumber || ""}? This is a soft delete and can be restored by a superadmin.`,
+      `Confirm deletion of invoice ${sale.invoiceNumber || ""}? This will move it to deleted records, where a superadmin can restore it.`,
     );
 
     if (!confirmed) return;
 
     try {
-      await deleteSale(sale._id);
+      await deleteSale(sale._id, { reason });
 
-      toast.success("Egg sale deleted successfully.");
+      toast.success("Invoice deleted successfully.");
+
       await loadSales();
       await loadOutstandingCustomers();
     } catch (error) {
@@ -3479,16 +3498,18 @@ export default function EggSales() {
                                 </button>
                               )}
 
-                              {isSuperadmin && hasSaleFinancialHistory(sale) ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleVoid(sale)}
-                                  className="rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                                >
-                                  Void
-                                </button>
-                              ) : (
-                                canManageSales &&
+                              {isSuperadmin &&
+                                hasSaleFinancialHistory(sale) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleVoid(sale)}
+                                    className="rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                                  >
+                                    Void
+                                  </button>
+                                )}
+
+                              {isSuperadmin &&
                                 !hasSaleFinancialHistory(sale) && (
                                   <button
                                     type="button"
@@ -3497,8 +3518,7 @@ export default function EggSales() {
                                   >
                                     Delete
                                   </button>
-                                )
-                              )}
+                                )}
                             </>
                           )}
 

@@ -11,12 +11,13 @@ export const fetchSales = async (params = {}) => {
 };
 
 // Fetch aggregate daily / weekly / monthly / yearly reporting data.
-// This endpoint returns summary figures only, not invoice documents.
 export const fetchSalesSummary = async ({ period = "daily", date } = {}) => {
   if (!date) throw new Error("A reporting date is required.");
+
   const res = await api.get("/egg-sales/summary", {
     params: { period, date },
   });
+
   return res.data;
 };
 
@@ -33,7 +34,6 @@ export const fetchSale = async (id) => {
 };
 
 // Fetch sales belonging to a customer
-// Backend route: GET /api/egg-sales/customer/:customerId
 export const fetchCustomerSales = async (customerId, params = {}) => {
   if (!customerId) {
     throw new Error("A customer ID is required to fetch customer sales.");
@@ -59,9 +59,13 @@ export const updateSale = async (id, saleData) => {
   return res.data;
 };
 
-// Delete a sale
-export const deleteSale = async (id) => {
-  const res = await api.delete(`/egg-sales/${id}`);
+// Delete an unpaid sale or void a sale with financial history.
+// Pass { reason: "..." } when voiding an invoice.
+export const deleteSale = async (id, payload = {}) => {
+  const res = await api.delete(`/egg-sales/${id}`, {
+    data: payload,
+  });
+
   return res.data;
 };
 
@@ -119,7 +123,7 @@ export const deleteSaleAccessRequest = async (id) => {
   return res.data;
 };
 
-/** Mark an older-sale access request as viewed. */
+// Mark an older-sale access request as viewed
 export const markSaleAccessRequestViewed = async (id) => {
   const res = await api.put(
     `/sale-access-requests/${id}/viewed`,

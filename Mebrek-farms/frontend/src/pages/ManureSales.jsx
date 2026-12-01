@@ -925,7 +925,7 @@ export default function ManureSales() {
       <div className="flex flex-col md:flex-row md:items-center md:justify-between mb-8">
         <div>
           <h1 className="text-4xl font-bold text-amber-800">
-            Manure Sales Management 🌾
+            Manure Sales Management
           </h1>
           <p className="text-gray-500 mt-2">
             Track dry and wet manure sales, customer payments and revenue.
