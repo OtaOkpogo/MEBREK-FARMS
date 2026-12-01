@@ -460,7 +460,21 @@ const resolveCustomer = async ({ customerId, customer, phone, session }) => {
 // =====================================================
 
 const hasSaleFinancialHistory = async (sale, session) => {
-  if (Number(sale.amountPaid || 0) > 0 || Number(sale.creditApplied || 0) > 0) {
+  const amountPaid = Number(sale.amountPaid || 0);
+  const creditApplied = Number(sale.creditApplied || 0);
+
+  const hasPaymentSegments =
+    Array.isArray(sale.payments) &&
+    sale.payments.some((payment) => Number(payment?.amount || 0) > 0);
+
+  const hasSettledStatus = ["Paid", "Part Paid"].includes(sale.status);
+
+  if (
+    amountPaid > 0 ||
+    creditApplied > 0 ||
+    hasPaymentSegments ||
+    hasSettledStatus
+  ) {
     return true;
   }
 
@@ -468,7 +482,9 @@ const hasSaleFinancialHistory = async (sale, session) => {
     saleId: sale._id,
   });
 
-  if (session) query = query.session(session);
+  if (session) {
+    query = query.session(session);
+  }
 
   return !!(await query);
 };
@@ -1917,6 +1933,14 @@ exports.deleteSale = async (req, res) => {
 
   try {
     await session.withTransaction(async () => {
+      if (!isSuperadmin(req)) {
+        const error = new Error(
+          "Only a superadmin can delete or void egg-sale invoices.",
+        );
+        error.statusCode = 403;
+        throw error;
+      }
+
       const sale = await EggSale.findOne({
         _id: req.params.id,
         isDeleted: false,
@@ -1929,22 +1953,21 @@ exports.deleteSale = async (req, res) => {
         throw error;
       }
 
-      // Only managers and superadmins may delete egg-sale records.
-      if (!["manager", "superadmin"].includes(req.user?.role)) {
+      const reason = String(
+        req.body?.reason || req.body?.voidReason || "",
+      ).trim();
+
+      if (!reason) {
         const error = new Error(
-          "Only managers and superadmins can delete egg-sale records.",
+          "A reason is required when deleting or voiding an invoice.",
         );
-        error.statusCode = 403;
+        error.statusCode = 400;
         throw error;
       }
 
-      // Managers must have access through the normal 24-hour window
-      // or an approved temporary SaleAccessRequest.
-      if (!(await hasTemporarySaleAccess(req, "egg", sale))) {
-        const error = new Error(
-          "This sale is older than 24 hours. Request temporary access from a superadmin before deleting it.",
-        );
-        error.statusCode = 403;
+      if (reason.length > 1000) {
+        const error = new Error("The reason cannot exceed 1,000 characters.");
+        error.statusCode = 400;
         throw error;
       }
 
@@ -1952,9 +1975,9 @@ exports.deleteSale = async (req, res) => {
 
       auditBefore = getEggSaleAuditSnapshot(sale);
 
-      // ----------------------------------------------------
-      // ORDINARY SOFT DELETE
-      // ----------------------------------------------------
+      // ==================================================
+      // SOFT DELETE — NO FINANCIAL HISTORY
+      // ==================================================
 
       if (!financialHistory) {
         sale.isDeleted = true;
@@ -1969,65 +1992,33 @@ exports.deleteSale = async (req, res) => {
         };
 
         auditAction = "DELETE";
-        const deletedByName =
-          req.user?.name ||
-          req.user?.fullName ||
-          req.user?.username ||
-          req.user?.email ||
-          "Unknown user";
-        const deletedByRole = req.user?.role || "unknown";
-
-        auditDescription =
-          `Soft-deleted egg sale invoice ${sale.invoiceNumber} by ` +
-          `${deletedByName} (${deletedByRole})`;
+        auditDescription = `Superadmin soft-deleted egg sale invoice ${sale.invoiceNumber}`;
 
         auditAfter = getEggSaleAuditSnapshot(sale);
 
         auditMetadata = {
           deletionType: "soft",
+          deletionReason: reason,
           invoiceNumber: sale.invoiceNumber,
           customer: sale.customer,
           totalAmount: sale.totalAmount,
           deletedBy: getRequesterId(req),
-          deletedByName,
-          deletedByRole,
+          deletedByName:
+            req.user?.name ||
+            req.user?.fullName ||
+            req.user?.username ||
+            req.user?.email ||
+            "Unknown user",
+          deletedByRole: req.user?.role,
           deletedAt: sale.deletedAt,
-          deletedByManager: deletedByRole === "manager",
         };
 
         return;
       }
-      // ----------------------------------------------------
-      // FINANCIAL VOID
-      // ----------------------------------------------------
 
-      if (!isSuperadmin(req)) {
-        const error = new Error(
-          "This invoice has payment or customer-credit history. Only a superadmin can void it.",
-        );
-        error.statusCode = 403;
-        throw error;
-      }
-
-      const reason = String(
-        req.body?.reason || req.body?.voidReason || "",
-      ).trim();
-
-      if (!reason) {
-        const error = new Error(
-          "A reason is required when voiding an invoice.",
-        );
-        error.statusCode = 400;
-        throw error;
-      }
-
-      if (reason.length > 1000) {
-        const error = new Error(
-          "The void reason cannot exceed 1,000 characters.",
-        );
-        error.statusCode = 400;
-        throw error;
-      }
+      // ==================================================
+      // FINANCIAL VOID — NEVER ORDINARY DELETE
+      // ==================================================
 
       const amountPaid = roundMoney(sale.amountPaid || 0);
       const creditApplied = roundMoney(sale.creditApplied || 0);
@@ -2042,13 +2033,10 @@ exports.deleteSale = async (req, res) => {
         !sale.customerId
       ) {
         throw new Error(
-          "This invoice has financial history but no registered customer account. It cannot be safely voided automatically. Manual financial reconciliation is required.",
+          "This invoice has financial history but no registered customer account. Manual financial reconciliation is required.",
         );
       }
 
-      // First reverse any overpayment credit originally issued
-      // from this invoice. This prevents double-counting when
-      // the retained cash is converted into customer credit.
       if (netOverpaymentCredit > 0) {
         await reverseCustomerCredit({
           customerId: sale.customerId,
@@ -2062,7 +2050,6 @@ exports.deleteSale = async (req, res) => {
         });
       }
 
-      // Restore credit previously applied to this invoice.
       if (creditApplied > 0) {
         await restoreCustomerCredit({
           customerId: sale.customerId,
@@ -2076,8 +2063,6 @@ exports.deleteSale = async (req, res) => {
         });
       }
 
-      // No refund workflow is currently implemented. Therefore,
-      // cash retained by the farm becomes customer credit.
       if (amountPaid > 0) {
         await adjustCustomerCredit({
           customerId: sale.customerId,
@@ -2093,8 +2078,6 @@ exports.deleteSale = async (req, res) => {
         });
       }
 
-      // Keep the original invoice and its payment segments intact.
-      // isVoided makes it inactive for operational reporting.
       sale.isVoided = true;
       sale.voidedAt = new Date();
       sale.voidedBy = getRequesterId(req);
@@ -2144,7 +2127,9 @@ exports.deleteSale = async (req, res) => {
     }
 
     return res.json({
-      message: "Sale deleted successfully.",
+      message:
+        "Invoice soft-deleted successfully. It can be restored by a superadmin.",
+      sale: result.sale,
     });
   } catch (err) {
     console.error("DELETE / VOID SALE ERROR:", err);

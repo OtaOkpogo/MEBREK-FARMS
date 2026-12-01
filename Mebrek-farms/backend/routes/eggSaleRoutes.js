@@ -63,6 +63,6 @@ router.get("/:id", auth, allowRoles("superadmin", "manager"), getSale);
 router.post("/", auth, allowRoles("superadmin", "manager"), createSale);
 router.put("/:id", auth, allowRoles("superadmin", "manager"), updateSale);
 router.put("/:id/restore", auth, allowRoles("superadmin"), restoreSale);
-router.delete("/:id", auth, allowRoles("superadmin", "manager"), deleteSale);
+router.delete("/:id", auth, allowRoles("superadmin"), deleteSale);
 
 module.exports = router;
