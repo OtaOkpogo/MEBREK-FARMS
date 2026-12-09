@@ -1,5 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "react-toastify";
+import {
+  Egg,
+  Package,
+  Wheat,
+  Bird,
+  TrendingUp,
+  Banknote,
+  CircleCheck,
+  ReceiptText,
+  ChartColumn,
+  ClipboardList,
+  LockKeyhole,
+  RefreshCw,
+  FileSpreadsheet,
+  FileText,
+  Search,
+  Info,
+  Table2,
+  ChevronLeft,
+  ChevronRight,
+} from "lucide-react";
 
 import {
   BarChart,
@@ -669,6 +690,7 @@ function MetricCard({ label, value, icon, tone, description }) {
   };
 
   const style = tones[tone] || tones.green;
+  const Icon = icon;
 
   return (
     <div className="group relative overflow-hidden rounded-2xl border border-[#e0e6dc] bg-white p-5 shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-[#a9bda9] hover:shadow-md">
@@ -690,10 +712,10 @@ function MetricCard({ label, value, icon, tone, description }) {
         </div>
 
         <div
-          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-xl ring-1 ${style.icon}`}
+          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ring-1 ${style.icon}`}
           aria-hidden="true"
         >
-          {icon}
+          {Icon && <Icon size={21} strokeWidth={1.8} />}
         </div>
       </div>
     </div>
@@ -897,35 +919,35 @@ export default function Reports() {
         {
           label: "Total Eggs",
           value: getNumber(summary.totalEggs),
-          icon: "🥚",
+          icon: Egg,
           tone: "green",
           description: "Eggs recorded in this period",
         },
         {
           label: "Crates Produced",
           value: getNumber(summary.totalCrates),
-          icon: "📦",
+          icon: Package,
           tone: "green",
           description: "Production output in crates",
         },
         {
           label: "Feed Consumed",
           value: getNumber(summary.feedConsumed),
-          icon: "🌾",
+          icon: Wheat,
           tone: "amber",
           description: "Recorded feed consumption",
         },
         {
           label: "Total Mortality",
           value: getNumber(summary.totalMortality),
-          icon: "🐔",
+          icon: Bird,
           tone: "red",
           description: "Bird losses recorded",
         },
         {
           label: "Average Production",
           value: `${formatNumber(summary.averageProduction)}%`,
-          icon: "📈",
+          icon: TrendingUp,
           tone: "purple",
           description: "Average recorded production rate",
         },
@@ -937,28 +959,28 @@ export default function Reports() {
         {
           label: "Total Sales",
           value: `₦${formatNumber(summary.totalSales, 0)}`,
-          icon: "💰",
+          icon: Banknote,
           tone: "green",
           description: "Total sales value",
         },
         {
           label: "Amount Paid",
           value: `₦${formatNumber(summary.amountPaid, 0)}`,
-          icon: "✅",
+          icon: CircleCheck,
           tone: "blue",
           description: "Payments received",
         },
         {
           label: "Outstanding Balance",
           value: `₦${formatNumber(summary.balance, 0)}`,
-          icon: "🧾",
+          icon: ReceiptText,
           tone: "amber",
           description: "Unpaid customer balances",
         },
         {
           label: "Transactions",
           value: getNumber(summary.totalTransactions),
-          icon: "📊",
+          icon: ChartColumn,
           tone: "purple",
           description: "Sales transactions in this period",
         },
@@ -974,7 +996,9 @@ export default function Reports() {
             .replace(/([A-Z])/g, " $1")
             .replace(/^./, (char) => char.toUpperCase()),
           value: typeof value === "number" ? formatNumber(value) : value,
-          icon: ["📊", "📋", "📦", "🌾", "🐔", "✅"][index],
+          icon: [ChartColumn, ClipboardList, Package, Wheat, Bird, CircleCheck][
+            index
+          ],
           tone: ["green", "green", "amber", "purple", "red", "slate"][index],
         }));
     }
@@ -983,7 +1007,7 @@ export default function Reports() {
       {
         label: "Total Records",
         value: records.length,
-        icon: "📋",
+        icon: ClipboardList,
         tone: "green",
       },
     ];
@@ -1145,7 +1169,7 @@ export default function Reports() {
       <div className="min-h-[60vh] bg-[#eef1e9] p-5 md:p-8">
         <div className="mx-auto max-w-3xl rounded-2xl border border-[#efd8d3] bg-white p-8 shadow-sm">
           <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f8ece9] text-2xl">
-            🔒
+            <LockKeyhole size={24} strokeWidth={1.8} />
           </div>
 
           <h2 className="text-xl font-bold text-[#243329]">
@@ -1221,7 +1245,7 @@ export default function Reports() {
               disabled={loading}
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#cbd9c8] bg-white/70 px-4 py-3 text-sm font-bold text-[#34533e] shadow-sm transition hover:bg-white focus:outline-none focus:ring-4 focus:ring-[#7b9c7b]/25 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <span aria-hidden="true">↻</span>
+              <RefreshCw size={16} strokeWidth={1.8} aria-hidden="true" />
               Refresh
             </button>
 
@@ -1233,7 +1257,7 @@ export default function Reports() {
               }
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#4d7557] bg-[#557b5e] px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#46694f] focus:outline-none focus:ring-4 focus:ring-[#7b9c7b]/25 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <span aria-hidden="true">↓</span>
+              <FileSpreadsheet size={16} strokeWidth={1.8} aria-hidden="true" />
               {exporting === "excel" ? "Preparing Excel..." : "Excel"}
             </button>
 
@@ -1245,7 +1269,7 @@ export default function Reports() {
               }
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#d5e0d1] bg-white px-4 py-3 text-sm font-bold text-[#34533e] shadow-sm transition hover:bg-[#f3f7f0] focus:outline-none focus:ring-4 focus:ring-[#7b9c7b]/25 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <span aria-hidden="true">▤</span>
+              <FileText size={16} strokeWidth={1.8} aria-hidden="true" />
               {exporting === "pdf" ? "Preparing PDF..." : "PDF"}
             </button>
           </div>
@@ -1349,7 +1373,7 @@ export default function Reports() {
 
             <div className="relative">
               <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#657368]">
-                ⌕
+                <Search size={16} strokeWidth={1.8} />
               </span>
 
               <input
@@ -1370,7 +1394,7 @@ export default function Reports() {
         {reportType === "Battery Cage Combined" && (
           <div className="mt-5 flex items-start gap-3 rounded-xl border border-[#d6e4d2] bg-[#edf4e9] p-4 text-sm text-[#34533e]">
             <span className="text-xl" aria-hidden="true">
-              ℹ
+              <Info size={20} strokeWidth={1.8} />
             </span>
 
             <div>
@@ -1437,7 +1461,7 @@ export default function Reports() {
                 </div>
 
                 <span className="rounded-xl bg-[#edf4e9] px-3 py-2 text-lg text-[#34533e]">
-                  ▥
+                  <ChartColumn size={20} strokeWidth={1.8} />
                 </span>
               </div>
 
@@ -1527,7 +1551,7 @@ export default function Reports() {
                   </div>
 
                   <span className="rounded-xl bg-[#edf4e9] px-3 py-2 text-lg text-[#34533e]">
-                    ↗
+                    <TrendingUp size={20} strokeWidth={1.8} />
                   </span>
                 </div>
 
@@ -1642,7 +1666,7 @@ export default function Reports() {
         <div className="flex flex-col justify-between gap-4 border-b border-[#e0e6dc] p-5 sm:flex-row sm:items-center sm:p-6">
           <div className="flex items-start gap-3">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#edf4e9] text-xl text-[#34533e]">
-              ▤
+              <Table2 size={20} strokeWidth={1.8} />
             </div>
 
             <div>
@@ -1685,7 +1709,7 @@ export default function Reports() {
         {filteredRecords.length === 0 ? (
           <div className="px-6 py-16 text-center">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#edf4e9] text-3xl">
-              📋
+              <ClipboardList size={24} strokeWidth={1.8} />
             </div>
 
             <h3 className="mt-5 text-base font-bold text-[#2b3a30]">
@@ -1797,7 +1821,7 @@ export default function Reports() {
                   onClick={() => setPage((current) => Math.max(1, current - 1))}
                   className="rounded-xl border border-[#d8dfd4] bg-white px-4 py-2.5 text-sm font-bold text-[#34463a] transition hover:border-[#789779] hover:bg-[#f3f7f0] disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  ← Previous
+                  <ChevronLeft size={16} className="inline" /> Previous
                 </button>
 
                 <span className="rounded-xl bg-[#557b5e] px-4 py-2.5 text-xs font-extrabold text-white">
@@ -1812,7 +1836,7 @@ export default function Reports() {
                   }
                   className="rounded-xl border border-[#d8dfd4] bg-white px-4 py-2.5 text-sm font-bold text-[#34463a] transition hover:border-[#789779] hover:bg-[#f3f7f0] disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  Next →
+                  Next <ChevronRight size={16} className="inline" />
                 </button>
               </div>
             </div>
