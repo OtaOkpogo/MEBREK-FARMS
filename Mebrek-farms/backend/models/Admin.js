@@ -41,6 +41,13 @@ const adminSchema = new mongoose.Schema(
       default: "active",
     },
 
+    // Increment this to invalidate previously issued tokens.
+    tokenVersion: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
     // ============================================================
     // LINKED WORKER PROFILE
     // ============================================================
@@ -79,8 +86,7 @@ const adminSchema = new mongoose.Schema(
 // INDEXES
 // ============================================================
 
-// Ensure that one worker is linked to only one login account.
-// Accounts without a worker profile can share workerId: null.
+// One worker can only be linked to one login account.
 adminSchema.index(
   { workerId: 1 },
   {
@@ -91,7 +97,7 @@ adminSchema.index(
   },
 );
 
-// Support account search.
+// Support account searches.
 adminSchema.index({
   name: "text",
   email: "text",

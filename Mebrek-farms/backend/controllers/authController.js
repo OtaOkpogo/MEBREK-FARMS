@@ -253,6 +253,7 @@ exports.loginAdmin = async (req, res) => {
         name: admin.name,
         role: admin.role,
         workerId: admin.workerId || null,
+        tokenVersion: admin.tokenVersion || 0,
       },
       process.env.JWT_SECRET,
       {
@@ -429,6 +430,34 @@ exports.updateAdminRole = async (req, res) => {
 
     const admin = await Admin.findById(req.params.id);
 
+    // Prevent a superadmin from demoting their own account.
+    if (
+      String(req.user.id) === String(admin._id) &&
+      admin.role === "superadmin" &&
+      role !== "superadmin"
+    ) {
+      return res.status(400).json({
+        message: "You cannot change your own superadmin role.",
+      });
+    }
+
+    // Protect the last active superadmin from demotion.
+    if (
+      admin.role === "superadmin" &&
+      role !== "superadmin" &&
+      admin.status === "active"
+    ) {
+      const activeSuperadminCount = await Admin.countDocuments({
+        role: "superadmin",
+        status: "active",
+      });
+
+      if (activeSuperadminCount <= 1) {
+        return res.status(400).json({
+          message: "You cannot demote the last active superadmin.",
+        });
+      }
+    }
     if (!admin) {
       return res.status(404).json({
         message: "Account not found",
@@ -473,13 +502,40 @@ exports.toggleAdminStatus = async (req, res) => {
       });
     }
 
+    // Prevent an administrator from disabling their own account.
+    if (String(req.user.id) === String(admin._id)) {
+      return res.status(400).json({
+        message: "You cannot disable your own account.",
+      });
+    }
+
+    // Prevent disabling the last active superadmin.
+    if (admin.role === "superadmin" && admin.status === "active") {
+      const activeSuperadminCount = await Admin.countDocuments({
+        role: "superadmin",
+        status: "active",
+      });
+
+      if (activeSuperadminCount <= 1) {
+        return res.status(400).json({
+          message: "You cannot disable the last active superadmin account.",
+        });
+      }
+    }
+
     admin.status = admin.status === "active" ? "disabled" : "active";
+
+    admin.tokenVersion = (admin.tokenVersion || 0) + 1;
 
     await admin.save();
 
-    res.json({
+    const safeAdmin = await Admin.findById(admin._id)
+      .select("-password")
+      .populate("workerId", "firstName lastName employeeId status");
+
+    return res.json({
       message: `Account ${admin.status}`,
-      admin,
+      admin: safeAdmin,
     });
   } catch (error) {
     console.error("TOGGLE STATUS ERROR:", error);
@@ -504,15 +560,22 @@ exports.resetAdminPassword = async (req, res) => {
 
     const hashedPassword = await bcrypt.hash(password, 10);
 
+    // Update password and invalidate all previously issued tokens.
     const admin = await Admin.findByIdAndUpdate(
       req.params.id,
       {
-        password: hashedPassword,
+        $set: {
+          password: hashedPassword,
+        },
+        $inc: {
+          tokenVersion: 1,
+        },
       },
       {
         new: true,
+        runValidators: true,
       },
-    );
+    ).select("-password");
 
     if (!admin) {
       return res.status(404).json({
@@ -520,14 +583,15 @@ exports.resetAdminPassword = async (req, res) => {
       });
     }
 
-    res.json({
-      message: "Password reset successful",
+    return res.json({
+      message:
+        "Password reset successful. Existing sessions have been invalidated.",
     });
   } catch (error) {
     console.error("RESET PASSWORD ERROR:", error);
 
-    res.status(500).json({
-      error: error.message,
+    return res.status(500).json({
+      message: "Unable to reset password",
     });
   }
 };
@@ -536,13 +600,7 @@ exports.resetAdminPassword = async (req, res) => {
 
 exports.deleteAdmin = async (req, res) => {
   try {
-    if (String(req.user.id) === String(req.params.id)) {
-      return res.status(400).json({
-        message: "You cannot delete your own account",
-      });
-    }
-
-    const admin = await Admin.findByIdAndDelete(req.params.id);
+    const admin = await Admin.findById(req.params.id);
 
     if (!admin) {
       return res.status(404).json({
@@ -550,14 +608,37 @@ exports.deleteAdmin = async (req, res) => {
       });
     }
 
-    res.json({
+    // Prevent deleting your own account.
+    if (String(req.user.id) === String(admin._id)) {
+      return res.status(400).json({
+        message: "You cannot delete your own account.",
+      });
+    }
+
+    // Protect the last active superadmin.
+    if (admin.role === "superadmin" && admin.status === "active") {
+      const activeSuperadminCount = await Admin.countDocuments({
+        role: "superadmin",
+        status: "active",
+      });
+
+      if (activeSuperadminCount <= 1) {
+        return res.status(400).json({
+          message: "You cannot delete the last active superadmin account.",
+        });
+      }
+    }
+
+    await Admin.findByIdAndDelete(admin._id);
+
+    return res.json({
       message: "Account deleted successfully",
     });
   } catch (error) {
     console.error("DELETE ADMIN ERROR:", error);
 
-    res.status(500).json({
-      error: error.message,
+    return res.status(500).json({
+      message: "Unable to delete account",
     });
   }
 };
