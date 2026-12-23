@@ -19,6 +19,7 @@ const CONTACT_STATUSES = [
 
 const getAdmin = (req) => req.admin || req.user || {};
 const getAdminId = (req) => getAdmin(req)._id || getAdmin(req).id || null;
+const PAYMENT_RESERVATION_WINDOW_MS = 60 * 60 * 1000;
 
 async function nextBookingNumber() {
   const counter = await OrderCounter.findOneAndUpdate(
@@ -92,15 +93,27 @@ async function sendOrderConfirmationSMS(order) {
 // PUBLIC — accepts the existing website payload unchanged.
 exports.createOrder = async (req, res) => {
   try {
-    const { name, contact, message } = req.body || {};
+    const { name, contact, email, message } = req.body || {};
 
     const cleanName = String(name || "").trim();
     const cleanContact = String(contact || "").trim();
+    const cleanEmail = String(email || "")
+      .trim()
+      .toLowerCase();
     const cleanMessage = String(message || "").trim();
 
-    if (!cleanName || !cleanContact || !cleanMessage) {
+    if (!cleanName || !cleanContact || !cleanEmail || !cleanMessage) {
       return res.status(400).json({
-        message: "Name, contact and message are required",
+        message: "Name, contact, email and message are required",
+      });
+    }
+
+    // Validate email format.
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (!emailRegex.test(cleanEmail)) {
+      return res.status(400).json({
+        message: "Please provide a valid email address",
       });
     }
 
@@ -111,6 +124,7 @@ exports.createOrder = async (req, res) => {
       bookingNumber,
       name: cleanName,
       contact: cleanContact,
+      email: cleanEmail,
       message: cleanMessage,
       source: "Website",
       bookingAt: new Date(),
@@ -436,6 +450,186 @@ exports.deleteOrder = async (req, res) => {
 
     return res.status(500).json({
       error: error.message,
+    });
+  }
+};
+
+exports.approveOrder = async (req, res) => {
+  try {
+    const { approvedItems, approvalNotes } = req.body || {};
+
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        message: "Invalid order ID",
+      });
+    }
+
+    if (!Array.isArray(approvedItems) || approvedItems.length === 0) {
+      return res.status(400).json({
+        message: "At least one approved product is required",
+      });
+    }
+
+    const order = await Order.findById(req.params.id);
+
+    if (!order) {
+      return res.status(404).json({
+        message: "Order not found",
+      });
+    }
+
+    if (order.approvalStatus !== "Pending") {
+      return res.status(400).json({
+        message: "Only pending orders can be approved",
+      });
+    }
+
+    if (order.paymentStatus === "Paid") {
+      return res.status(400).json({
+        message: "This order has already been paid",
+      });
+    }
+
+    let totalAmount = 0;
+    const cleanApprovedItems = [];
+
+    for (const item of approvedItems) {
+      const productName = String(item.productName || "").trim();
+      const productType = item.productType;
+      const unit = String(item.unit || "").trim();
+      const quantity = Number(item.quantity);
+      const unitPrice = Number(item.unitPrice);
+
+      if (
+        !productName ||
+        !unit ||
+        !["Eggs", "Manure", "Other"].includes(productType)
+      ) {
+        return res.status(400).json({
+          message: "Invalid approved product details",
+        });
+      }
+
+      if (!Number.isFinite(quantity) || quantity <= 0) {
+        return res.status(400).json({
+          message: `Invalid quantity for ${productName}`,
+        });
+      }
+
+      if (!Number.isSafeInteger(unitPrice) || unitPrice <= 0) {
+        return res.status(400).json({
+          message: `Invalid unit price for ${productName}`,
+        });
+      }
+
+      const lineTotal = quantity * unitPrice;
+
+      if (!Number.isSafeInteger(lineTotal)) {
+        return res.status(400).json({
+          message: `Invalid total for ${productName}`,
+        });
+      }
+
+      totalAmount += lineTotal;
+
+      cleanApprovedItems.push({
+        productName,
+        productType,
+        quantity,
+        unit,
+        unitPrice,
+        lineTotal,
+      });
+    }
+
+    if (!Number.isSafeInteger(totalAmount) || totalAmount <= 0) {
+      return res.status(400).json({
+        message: "Invalid order total",
+      });
+    }
+
+    order.approvedItems = cleanApprovedItems;
+    order.approvedAmount = totalAmount;
+    order.approvalStatus = "Approved";
+    order.approvalNotes = String(approvalNotes || "").trim();
+    order.approvedBy = getAdminId(req);
+
+    const approvalTime = new Date();
+
+    order.approvedAt = approvalTime;
+    order.reservationExpiresAt = new Date(
+      approvalTime.getTime() + PAYMENT_RESERVATION_WINDOW_MS,
+    );
+
+    await order.save();
+
+    emitOrder(req, "orderApproved", order);
+
+    return res.json({
+      message: "Order approved successfully",
+      order,
+    });
+  } catch (error) {
+    console.error("APPROVE ORDER ERROR:", error);
+
+    return res.status(500).json({
+      message: "Failed to approve order",
+    });
+  }
+};
+
+exports.rejectOrder = async (req, res) => {
+  try {
+    const { reason } = req.body || {};
+
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        message: "Invalid order ID",
+      });
+    }
+
+    const order = await Order.findById(req.params.id);
+
+    if (!order) {
+      return res.status(404).json({
+        message: "Order not found",
+      });
+    }
+
+    if (order.approvalStatus !== "Pending") {
+      return res.status(400).json({
+        message: "Only pending orders can be rejected",
+      });
+    }
+
+    if (!reason || !String(reason).trim()) {
+      return res.status(400).json({
+        message: "A rejection reason is required",
+      });
+    }
+
+    if (order.paymentStatus === "Paid") {
+      return res.status(400).json({
+        message: "A paid order cannot be rejected through this action",
+      });
+    }
+
+    order.approvalStatus = "Rejected";
+    order.approvalNotes = String(reason).trim();
+
+    await order.save();
+
+    emitOrder(req, "orderRejected", order);
+
+    return res.json({
+      message: "Order rejected successfully",
+      order,
+    });
+  } catch (error) {
+    console.error("REJECT ORDER ERROR:", error);
+
+    return res.status(500).json({
+      message: "Failed to reject order",
     });
   }
 };

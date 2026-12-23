@@ -1,10 +1,10 @@
 const mongoose = require("mongoose");
 
 const EGG_CATEGORY_PRICES = Object.freeze({
-  big: 5100,
-  jumbo: 5800,
+  big: 5200,
+  jumbo: 5900,
   turkey: 6000,
-  normal: 5000,
+  normal: 5100,
   small: 4000,
 });
 
